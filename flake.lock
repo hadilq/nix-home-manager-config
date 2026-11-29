@@ -943,11 +943,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795404135,
-        "narHash": "sha256-oiSGJv6X5DRt7Ml7lz3IKui52RB09GvYLmc3Z49shqg=",
+        "lastModified": 1795917353,
+        "narHash": "sha256-zZytZmMJgsPbi911v5bqlODyF5lN1Z48v7C4tjGtS/M=",
         "owner": "hadilq",
         "repo": "nix-effect-pod",
-        "rev": "156cb7975890689c04259d973e2c520e04df99f7",
+        "rev": "d751477a6e608ce39dcf3fd8894fbca61a03ec81",
         "type": "github"
       },
       "original": {
