@@ -20,10 +20,10 @@ in
 
       bind-key -T copy-mode-vi v send -X begin-selection
       bind-key -T copy-mode-vi y send-keys -X copy-pipe-and-cancel "${
-        if stdenv.isDarwin then "pbcopy" else "wl-clip -in -selection clipboard"
+        if stdenv.hostPlatform.isDarwin then "pbcopy" else "wl-clip -in -selection clipboard"
       }"
       bind-key -T copy-mode-vi MouseDragEnd1Pane send-keys -X copy-pipe-and-cancel "${
-        if stdenv.isDarwin then "pbcopy" else "wl-clip -in -selection clipboard"
+        if stdenv.hostPlatform.isDarwin then "pbcopy" else "wl-clip -in -selection clipboard"
       }"
     '';
   };

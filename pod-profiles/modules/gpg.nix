@@ -7,10 +7,10 @@ in
     enable = true;
   };
 
-  services.gpg-agent = lib.optionalAttrs stdenv.isLinux {
+  services.gpg-agent = lib.optionalAttrs stdenv.hostPlatform.isLinux {
     enable = true;
     enableSshSupport = true;
-    pinentry.package = if stdenv.isDarwin then pkgs.pinentry_mac else pkgs.pinentry-tty;
+    pinentry.package = if stdenv.hostPlatform.isDarwin then pkgs.pinentry_mac else pkgs.pinentry-tty;
     # Short passphrase caches: a warm cache lets any process running as this
     # user decrypt or sign silently (secret-broker also refuses to unlock
     # above these limits).

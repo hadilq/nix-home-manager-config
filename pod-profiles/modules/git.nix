@@ -19,7 +19,7 @@ in
         editor = "vim";
         fileMode = false;
       };
-      credential.helper = lib.optionals stdenv.isDarwin "osxkeychain";
+      credential.helper = lib.optionals stdenv.hostPlatform.isDarwin "osxkeychain";
     };
 
     includes = [

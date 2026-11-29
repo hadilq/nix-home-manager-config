@@ -79,7 +79,7 @@ let
   };
 in
 {
-  home.packages = lib.optionals stdenv.isLinux [
+  home.packages = lib.optionals stdenv.hostPlatform.isLinux [
     clipboard-amanger-applet
   ];
 }
