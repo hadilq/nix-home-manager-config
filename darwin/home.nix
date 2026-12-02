@@ -1,4 +1,4 @@
-{ pkgs, ... }:
+{ pkgs, pkgs-unstable, ... }:
 let
   neovim-nix = import ../pod-profiles/modules/neovim.nix {
     extra-lua-config-files = [ ];
@@ -30,6 +30,8 @@ in
     neovim-nix
     zsh-nix
   ];
+
+  programs.fzf.package = pkgs-unstable.fzf;
 
   home.packages = with pkgs; [
     python3

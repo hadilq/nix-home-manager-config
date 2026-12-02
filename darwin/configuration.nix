@@ -48,7 +48,13 @@ in
     taps = [ ];
     brews = [ ];
     casks = [
-      "google--chrome" "jetbrain-toolbox"
+      "firefox"
+      "jetbrains-toolbox"
+      "signal"
+      "google-chrome"
+      "inkscape"
+      "proton-drive"
+      "zoom"
     ];
   };
 
