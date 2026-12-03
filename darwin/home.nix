@@ -80,10 +80,10 @@ in
     ];
     profiles.claude-code = {
       description = "Claude Code: its own ~/.claude, ~/.claude.json and keychain login";
-      unmask = [ ".claude" ".claude.json" ];
+      unmask = [ ".claude" ".claude.json" "Library/Keychains" ];
       writable = [ ".claude" ];
       # ~/.claude.json is replaced by rename (~/.claude.json.tmp.*, .backup)
-      writablePrefix = [ ".claude.json" ];
+      writablePrefix = [ ".claude.json" "Library/Keychains/login.keychain-db" ];
       # Claude Code keeps its OAuth login in the login keychain on macOS.
       keychain = true;
     };
