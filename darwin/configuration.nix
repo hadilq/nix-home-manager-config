@@ -55,6 +55,8 @@ in
       "inkscape"
       "proton-drive"
       "zoom"
+      "grok-bot"
+      "proton-pass"
     ];
   };
 

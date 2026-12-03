@@ -110,9 +110,14 @@
           modules = [
             ./darwin/configuration.nix
             determinate.darwinModules.default
+            # secret-broker launchd daemon (agents USE tokens, never READ them)
+            secret-broker.darwinModules.default
+            ./darwin/modules/secret-broker.nix
             home-manager.darwinModules.home-manager
             {
               home-manager.useUserPackages = true;
+              # secret-broker client + ai-run (Seatbelt sandbox for AI agents)
+              home-manager.sharedModules = [ secret-broker.homeManagerModules.default ];
               home-manager.users.${userName} = ./darwin/home.nix;
               home-manager.extraSpecialArgs = {
                 nixpkgs = nixpkgs-darwin;
