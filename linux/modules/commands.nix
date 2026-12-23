@@ -1,7 +1,41 @@
-{ pkgs, localConfig, ... }:
+{
+  config,
+  pkgs,
+  localConfig,
+  inputs,
+  ...
+}:
 let
   inherit (pkgs) lib;
   inherit (localConfig) local-projects;
+  # Names listed in .local-config.nix `ai-effect-projects` use `ai-effect`.
+  # The harness stays on the host. `<name>-grok` is
+  # `podman exec` into `<name>-dev`. The shell inside the container is
+  # `/bin/sh`. secret-broker also has docker, ssh, ssh+podman, and
+  # ssh+docker helpers.
+  # `ai-effect-ssh` is a list of containers that are already running on
+  # another machine. Each entry's `<name>-grok` shell is
+  # `ssh <target> -t <runtime> exec -it <container> <shell>`.
+  # `runtime` is `podman` or `docker` (default podman). `shell` defaults
+  # to zsh. File tools see that container's filesystem.
+  ai-effect-projects = localConfig.ai-effect-projects or [ ];
+  inAiEffect = name: lib.elem name ai-effect-projects;
+  ai-effect-ssh = localConfig.ai-effect-ssh or [ ];
+  aiEffect = {
+    inherit pkgs lib;
+  };
+  mkAiEffectPodmanCommand = inputs.secret-broker.lib.mkAiEffectPodmanCommand aiEffect;
+  mkAiEffectSshPodmanCommand = inputs.secret-broker.lib.mkAiEffectSshPodmanCommand aiEffect;
+  mkAiEffectSshDockerCommand = inputs.secret-broker.lib.mkAiEffectSshDockerCommand aiEffect;
+  grokBin =
+    (import pkgs.path {
+      inherit (pkgs) system;
+      config.allowUnfreePredicate = pkg: lib.getName pkg == "grok-build";
+    }).grok-build
+    + "/bin/grok";
+  # nix-effect-pod's sftp-server, passed into the remote helper. The helper
+  # does not assume this path.
+  containerSftp = "/nix/var/nix/profiles/default/libexec/sftp-server";
   browser-commands = name: [
     (pkgs.writeShellScriptBin "launch-${name}-container" ''
       export DOWNLOAD_DIR=$(mktemp -d /tmp/${name}-download-XXXX)
@@ -105,7 +139,9 @@ let
     (pkgs.writeShellScriptBin "launch-${name}-container" ''
       podman run -td --volume=${dir}:/home/dev/src \
         ${
-          lib.strings.concatStrings (lib.map (p: " -p 127.0.0.1:${builtins.toString p}:${builtins.toString p}") ports)
+          lib.strings.concatStrings (
+            lib.map (p: " -p 127.0.0.1:${builtins.toString p}:${builtins.toString p}") ports
+          )
         } --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
         --name=${name}-dev dev-pod:latest
 
@@ -188,6 +224,70 @@ let
     '')
   ];
 
+  # `<name>-grok` only. launch, start, and stop stay on
+  # `mkDevContainerCommands`. The container is already running.
+  mkAiEffectCommands = dir: name: [
+    (mkAiEffectPodmanCommand {
+      package = config.programs.secret-broker.package;
+      inherit name;
+      projectDir = dir;
+      harness = grokBin;
+      commandName = "${name}-grok";
+      container = "${name}-dev";
+      shell = "/bin/sh";
+      user = ''"$(id -u):$(id -g)"'';
+      home = "/home/dev";
+      forwardEnv = [
+        "TERM"
+        "LANG"
+      ];
+    })
+  ];
+
+  # The container is already running. `runtime` selects
+  # `mkAiEffectSshPodmanCommand` or `mkAiEffectSshDockerCommand`.
+  # The workdir is `directory` when the container has that path, otherwise
+  # that container's only bind or volume mount.
+  mkSshAiEffectCommands =
+    {
+      name,
+      target,
+      container,
+      directory,
+      shell ? "zsh",
+      runtime ? "podman",
+      sftpServer ? containerSftp,
+    }:
+    let
+      sshCommand =
+        if runtime == "podman" then
+          mkAiEffectSshPodmanCommand
+        else if runtime == "docker" then
+          mkAiEffectSshDockerCommand
+        else
+          throw "ai-effect-ssh ${name}: runtime must be podman or docker";
+    in
+    [
+      (sshCommand {
+        package = config.programs.secret-broker.package;
+        inherit
+          name
+          target
+          container
+          directory
+          shell
+          sftpServer
+          ;
+        harness = grokBin;
+        commandName = "${name}-grok";
+      })
+    ];
+
+  # Lifecycle is always the plain dev container. ai-effect only adds `<name>-grok`.
+  devCommands = name: dir: nm: mkDevContainerCommands dir nm ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir nm);
+
+  sshAiEffectCommands = lib.concatLists (map mkSshAiEffectCommands ai-effect-ssh);
+
   checkDir =
     name: commands-fn:
     (lib.optionals (builtins.hasAttr "${name}-dir" local-projects) (
@@ -201,15 +301,18 @@ in
     ++ (browser-commands "librewolf")
     ++ (lib.optionals (builtins.hasAttr "crawler-dir" local-projects) crawler-commands)
     ++ (lib.optionals (builtins.hasAttr "tensorflow-dir" local-projects) tensorflow-commands)
-    ++ (checkDir "ml" mkDevContainerCommands)
-    ++ (checkDir "cv" mkDevContainerCommands)
+    ++ (checkDir "ml" (devCommands "ml"))
+    ++ (checkDir "cv" (devCommands "cv"))
     ++ (checkDir "note" (mkDevPortsContainerCommands [ 1112 ]))
-    ++ (checkDir "trustycity" mkDevContainerCommands)
-    ++ (checkDir "einstein" mkDevContainerCommands)
+    ++ (checkDir "trustycity" (devCommands "trustycity"))
+    ++ (checkDir "einstein" (devCommands "einstein"))
     ++ (checkDir "tmp-android" mkXDevContainerCommands)
-    ++ (checkDir "clipboard-manager" mkDevContainerCommands)
-    ++ (checkDir "bevy-wasm-gallery"(mkDevPortsContainerCommands [ 1115 ]))
-    ++ (checkDir "rqbit" mkDevContainerCommands)
+    ++ (checkDir "clipboard-manager" (devCommands "clipboard-manager"))
+    ++ (checkDir "bevy-wasm-gallery" (mkDevPortsContainerCommands [ 1115 ]))
+    ++ (checkDir "rqbit" (devCommands "rqbit"))
     ++ (checkDir "had-on" (mkDevPortsContainerCommands [ 1111 ]))
-    ++ (checkDir "local-llm" (mkDevCacheWithPortsContainerCommands [ 8083 ]));
+    ++ (checkDir "tabular" (devCommands "tabular"))
+    ++ (checkDir "graph-type-nn-distill" (devCommands "graph-type-nn-distill"))
+    ++ (checkDir "local-llm" (mkDevCacheWithPortsContainerCommands [ 8083 ]))
+    ++ sshAiEffectCommands;
 }
