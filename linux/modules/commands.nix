@@ -36,6 +36,17 @@ let
   # nix-effect-pod's sftp-server, passed into the remote helper. The helper
   # does not assume this path.
   containerSftp = "/nix/var/nix/profiles/default/libexec/sftp-server";
+  # Host devices, no Podman host.containers.internal line, and the host's
+  # cc. The flag list lives in nix-effect-pod; this only invokes it.
+  # `podman start` does not reapply these. Recreate with launch-*-container.
+  kvmPodmanArgs = "$(${pkgs.runtimeShell} ${inputs.nix-effect-pod}/modules/microvm-podman-args.sh)";
+  # Images already built only have /bin/sh. pod.nix links echo and sleep
+  # for new images. Until that image is rebuilt, an unsandboxed
+  # secret-broker test execs /bin/echo, fails to report the missing file,
+  # and the child aborts with exit 134.
+  ensureProfileBins = name: ''
+    podman exec --user root ${name} /bin/sh -c 'prof=/nix/var/nix/profiles/default/bin; for t in echo sleep; do if [ ! -x /bin/$t ] && [ -x "$prof/$t" ]; then ln -sfn "$prof/$t" /bin/$t; fi; done'
+  '';
   browser-commands = name: [
     (pkgs.writeShellScriptBin "launch-${name}-container" ''
       export DOWNLOAD_DIR=$(mktemp -d /tmp/${name}-download-XXXX)
@@ -224,6 +235,31 @@ let
     '')
   ];
 
+  # Same lifecycle as mkDevContainerCommands, with the host KVM device and
+  # the rest of what a NixOS VM test needs. secret-broker's `nix flake check`
+  # runs its VM test in this container.
+  mkKvmDevContainerCommand = dir: name: [
+    (pkgs.writeShellScriptBin "launch-${name}-container" ''
+      podman run -td ${kvmPodmanArgs} --volume=${dir}:/home/dev/src \
+        --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
+        --name=${name}-dev dev-pod:latest
+
+      ${ensureProfileBins "${name}-dev"}
+      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+    '')
+
+    (pkgs.writeShellScriptBin "start-${name}-container" ''
+      podman start ${name}-dev
+      ${ensureProfileBins "${name}-dev"}
+      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+    '')
+
+    (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      podman stop ${name}-dev || true
+      podman rm ${name}-dev || true
+    '')
+  ];
+
   # `<name>-grok` only. launch, start, and stop stay on
   # `mkDevContainerCommands`. The container is already running.
   mkAiEffectCommands = dir: name: [
@@ -284,7 +320,9 @@ let
     ];
 
   # Lifecycle is always the plain dev container. ai-effect only adds `<name>-grok`.
-  devCommands = name: dir: nm: mkDevContainerCommands dir nm ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir nm);
+  devCommands =
+    name: dir: nm:
+    mkDevContainerCommands dir nm ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir nm);
 
   sshAiEffectCommands = lib.concatLists (map mkSshAiEffectCommands ai-effect-ssh);
 
@@ -304,7 +342,14 @@ in
     ++ (checkDir "ml" (devCommands "ml"))
     ++ (checkDir "cv" (devCommands "cv"))
     ++ (checkDir "note" (mkDevPortsContainerCommands [ 1112 ]))
-    ++ (checkDir "trustycity" (devCommands "trustycity"))
+    ++ (checkDir "trustycity" (
+      dir: name:
+      mkKvmDevContainerCommand dir name ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir name)
+    ))
+    ++ (checkDir "secret-broker" (
+      dir: name:
+      mkKvmDevContainerCommand dir name ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir name)
+    ))
     ++ (checkDir "einstein" (devCommands "einstein"))
     ++ (checkDir "tmp-android" mkXDevContainerCommands)
     ++ (checkDir "clipboard-manager" (devCommands "clipboard-manager"))
