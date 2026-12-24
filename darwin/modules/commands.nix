@@ -35,15 +35,48 @@ let
     '')
   ];
 
-  checkDir =
-    name: commands-fn:
-    (lib.optionals (builtins.hasAttr "${name}-dir" local-projects) (
-      commands-fn local-projects.${"${name}-dir"} name
-    ));
+  # Same list as linux. Crawler and tensorflow stay on the Linux helpers.
+  container-projects = localConfig.container-projects or [ ];
+
+  normalizeContainerProject =
+    entry:
+    if builtins.isString entry then
+      {
+        name = entry;
+        kind = "dev";
+        ports = [ ];
+      }
+    else
+      {
+        name = entry.name or (throw "container-projects: each entry needs a name");
+        kind = entry.kind or "dev";
+        ports = entry.ports or [ ];
+      };
+
+  projectDirectory =
+    name:
+    local-projects.${"${name}-dir"}
+      or (throw "container-projects: ${name} has no ${name}-dir in local-projects");
+
+  containerProjectCommands =
+    entry:
+    let
+      project = normalizeContainerProject entry;
+      inherit (project) name kind ports;
+      dir = projectDirectory name;
+    in
+    if kind == "crawler" || kind == "tensorflow" then
+      [ ]
+    else if kind == "ports" || kind == "cache" || kind == "gpu" then
+      if ports == [ ] then
+        throw "container-projects: ${name} kind ${kind} needs a non-empty ports list"
+      else
+        mkDevPortsContainerCommands ports dir name
+    else if kind == "dev" || kind == "kvm" || kind == "x11" then
+      mkDevContainerCommands dir name
+    else
+      throw "container-projects: ${name} has unknown kind ${kind}";
 in
 {
-  home.packages =
-    [ ]
-    ++ (checkDir "ml" mkDevContainerCommands)
-    ++ (checkDir "cv" (mkDevPortsContainerCommands [ 1111 ]));
+  home.packages = [ ] ++ (lib.concatMap containerProjectCommands container-projects);
 }

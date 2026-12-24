@@ -8,7 +8,14 @@
 let
   inherit (pkgs) lib;
   inherit (localConfig) local-projects;
-  # Names listed in .local-config.nix `ai-effect-projects` use `ai-effect`.
+  # `.local-config.nix` `container-projects` is the only list of projects
+  # that get container commands. This file does not name them.
+  # Each entry is a string (plain dev container) or an attribute set
+  # `{ name, kind ? "dev", ports ? [ ] }`. `kind` is `dev`, `ports`,
+  # `cache`, `gpu`, `x11`, `kvm`, `crawler`, or `tensorflow`.
+  # The directory is `local-projects.<name>-dir`.
+  # Names listed in `.local-config.nix` `ai-effect-projects` use `ai-effect`
+  # when `kind` is `dev` or `kvm`.
   # The harness stays on the host. `<name>-grok` is
   # `podman exec` into `<name>-dev`. The shell inside the container is
   # `/bin/sh`. secret-broker also has docker, ssh, ssh+podman, and
@@ -18,6 +25,7 @@ let
   # `ssh <target> -t <runtime> exec -it <container> <shell>`.
   # `runtime` is `podman` or `docker` (default podman). `shell` defaults
   # to zsh. File tools see that container's filesystem.
+  container-projects = localConfig.container-projects or [ ];
   ai-effect-projects = localConfig.ai-effect-projects or [ ];
   inAiEffect = name: lib.elem name ai-effect-projects;
   ai-effect-ssh = localConfig.ai-effect-ssh or [ ];
@@ -65,15 +73,15 @@ let
     '')
   ];
 
-  crawler-commands = [
-    (pkgs.writeShellScriptBin "launch-crawler-container" ''
-      podman run -td --rm --pod new:crawler-pod  --volume=${local-projects.crawler-dir}:/home/dev/src \
+  crawler-commands = dir: name: [
+    (pkgs.writeShellScriptBin "launch-${name}-container" ''
+      podman run -td --rm --pod new:${name}-pod  --volume=${dir}:/home/dev/src \
         --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
-        --name=crawler-dev dev-pod:latest
+        --name=${name}-dev dev-pod:latest
 
-      cd ${local-projects.crawler-dir}/container
+      cd ${dir}/container
       source .env
-      podman run --pod crawler-pod\
+      podman run --pod ${name}-pod\
         --volume=$PWD/data:$DB_DATA\
         -e POSTGRES_DB=$DB_NAME -e POSTGRES_USER="$DB_USER"\
         -e POSTGRES_PASSWORD="$DB_PASSWORD"\
@@ -81,46 +89,46 @@ let
         -e DB_TEST_DATA=$DB_TEST_DATA -e DB_TEST_NAME=$DB_TEST_NAME\
         --name postgresdb -d postgres
 
-      podman exec -it --user root crawler-dev nix-daemon  &>/dev/null &
+      podman exec -it --user root ${name}-dev nix-daemon  &>/dev/null &
 
       podman cp create-tables.sh postgresdb:/root/create-tables.sh
-      podman exec -it crawler-dev /root/create-tables.sh 2>&1 &
+      podman exec -it ${name}-dev /root/create-tables.sh 2>&1 &
     '')
 
-    (pkgs.writeShellScriptBin "stop-crawler-container" ''
-      podman stop crawler-dev || true
-      podman rm crawler-dev || true
+    (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      podman stop ${name}-dev || true
+      podman rm ${name}-dev || true
       podman stop postgresdb || true
       podman rm postgresdb || true
-      podman pod rm crawler-pod || true
+      podman pod rm ${name}-pod || true
     '')
   ];
 
-  tensorflow-commands = [
-    (pkgs.writeShellScriptBin "launch-tensorflow-container" ''
-      podman run -td --rm --pod new:tensorflow-pod --volume=${local-projects.tensorflow-dir}:/home/dev/src \
+  tensorflow-commands = dir: name: [
+    (pkgs.writeShellScriptBin "launch-${name}-container" ''
+      podman run -td --rm --pod new:${name}-pod --volume=${dir}:/home/dev/src \
         --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
-        --name=tensorflow-dev dev-pod:latest
+        --name=${name}-dev dev-pod:latest
 
-      podman exec -it --user root tensorflow-dev nix-daemon &>/dev/null &
+      podman exec -it --user root ${name}-dev nix-daemon &>/dev/null &
 
-      mkdir -p ${local-projects.tensorflow-dir}/.packages
-      mkdir -p ${local-projects.tensorflow-dir}/.bazelcache
+      mkdir -p ${dir}/.packages
+      mkdir -p ${dir}/.bazelcache
 
-      podman run -td --rm --pod tensorflow-pod --name=tf-sig -w /tf/tensorflow -d \
+      podman run -td --rm --pod ${name}-pod --name=tf-sig -w /tf/tensorflow -d \
         --env TF_PYTHON_VERSION=3.9 \
-        -v "${local-projects.tensorflow-dir}/.packages:/tf/pkg" \
-        -v "${local-projects.tensorflow-dir}:/tf/tensorflow" \
-        -v "${local-projects.tensorflow-dir}/.bazelcache:/tf/cache" \
+        -v "${dir}/.packages:/tf/pkg" \
+        -v "${dir}:/tf/tensorflow" \
+        -v "${dir}/.bazelcache:/tf/cache" \
         tf-sig-devel
     '')
 
-    (pkgs.writeShellScriptBin "stop-tensorflow-container" ''
-      podman stop tensorflow-dev || true
-      podman rm tensorflow-dev || true
+    (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      podman stop ${name}-dev || true
+      podman rm ${name}-dev || true
       podman stop tf-sig || true
       podman rm tf-sig || true
-      podman pod rm tensorflow-pod || true
+      podman pod rm ${name}-pod || true
     '')
   ];
 
@@ -319,45 +327,81 @@ let
       })
     ];
 
-  # Lifecycle is always the plain dev container. ai-effect only adds `<name>-grok`.
-  devCommands =
-    name: dir: nm:
-    mkDevContainerCommands dir nm ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir nm);
-
   sshAiEffectCommands = lib.concatLists (map mkSshAiEffectCommands ai-effect-ssh);
 
-  checkDir =
-    name: commands-fn:
-    (lib.optionals (builtins.hasAttr "${name}-dir" local-projects) (
-      commands-fn local-projects.${"${name}-dir"} name
-    ));
+  normalizeContainerProject =
+    entry:
+    if builtins.isString entry then
+      {
+        name = entry;
+        kind = "dev";
+        ports = [ ];
+      }
+    else
+      {
+        name = entry.name or (throw "container-projects: each entry needs a name");
+        kind = entry.kind or "dev";
+        ports = entry.ports or [ ];
+      };
+
+  projectDirectory =
+    name:
+    local-projects.${"${name}-dir"}
+      or (throw "container-projects: ${name} has no ${name}-dir in local-projects");
+
+  publishedPorts =
+    kind: name: ports:
+    if (kind == "ports" || kind == "cache" || kind == "gpu") && ports == [ ] then
+      throw "container-projects: ${name} kind ${kind} needs a non-empty ports list"
+    else
+      ports;
+
+  # `<name>-grok` only for the plain dev container and the KVM variant.
+  # Launch, start, and stop stay on that variant's helper.
+  aiEffectCommands =
+    kind: dir: name:
+    let
+      allowed = kind == "dev" || kind == "kvm";
+    in
+    if inAiEffect name && !allowed then
+      throw "ai-effect-projects: ${name} uses kind ${kind}; only dev and kvm provide <name>-grok"
+    else
+      lib.optionals (inAiEffect name) (mkAiEffectCommands dir name);
+
+  containerProjectCommands =
+    entry:
+    let
+      project = normalizeContainerProject entry;
+      inherit (project) name kind ports;
+      dir = projectDirectory name;
+      hostPorts = publishedPorts kind name ports;
+      lifecycle =
+        if kind == "dev" then
+          mkDevContainerCommands dir name
+        else if kind == "ports" then
+          mkDevPortsContainerCommands hostPorts dir name
+        else if kind == "cache" then
+          mkDevCacheWithPortsContainerCommands hostPorts dir name
+        else if kind == "gpu" then
+          mkDevCacheWithPortsAndGpuContainerCommands hostPorts dir name
+        else if kind == "x11" then
+          mkXDevContainerCommands dir name
+        else if kind == "kvm" then
+          mkKvmDevContainerCommand dir name
+        else if kind == "crawler" then
+          crawler-commands dir name
+        else if kind == "tensorflow" then
+          tensorflow-commands dir name
+        else
+          throw "container-projects: ${name} has unknown kind ${kind}";
+    in
+    lifecycle ++ (aiEffectCommands kind dir name);
 in
 {
   home.packages =
     [ ]
     ++ (browser-commands "firefox")
     ++ (browser-commands "librewolf")
-    ++ (lib.optionals (builtins.hasAttr "crawler-dir" local-projects) crawler-commands)
-    ++ (lib.optionals (builtins.hasAttr "tensorflow-dir" local-projects) tensorflow-commands)
-    ++ (checkDir "ml" (devCommands "ml"))
-    ++ (checkDir "cv" (devCommands "cv"))
-    ++ (checkDir "note" (mkDevPortsContainerCommands [ 1112 ]))
-    ++ (checkDir "trustycity" (
-      dir: name:
-      mkKvmDevContainerCommand dir name ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir name)
-    ))
-    ++ (checkDir "secret-broker" (
-      dir: name:
-      mkKvmDevContainerCommand dir name ++ lib.optionals (inAiEffect name) (mkAiEffectCommands dir name)
-    ))
-    ++ (checkDir "einstein" (devCommands "einstein"))
-    ++ (checkDir "tmp-android" mkXDevContainerCommands)
-    ++ (checkDir "clipboard-manager" (devCommands "clipboard-manager"))
-    ++ (checkDir "bevy-wasm-gallery" (mkDevPortsContainerCommands [ 1115 ]))
-    ++ (checkDir "rqbit" (devCommands "rqbit"))
-    ++ (checkDir "had-on" (mkDevPortsContainerCommands [ 1111 ]))
-    ++ (checkDir "tabular" (devCommands "tabular"))
-    ++ (checkDir "graph-type-nn-distill" (devCommands "graph-type-nn-distill"))
-    ++ (checkDir "local-llm" (mkDevCacheWithPortsContainerCommands [ 8083 ]))
+    ++ (lib.concatMap containerProjectCommands container-projects)
     ++ sshAiEffectCommands;
 }
