@@ -943,11 +943,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795917353,
-        "narHash": "sha256-zZytZmMJgsPbi911v5bqlODyF5lN1Z48v7C4tjGtS/M=",
+        "lastModified": 1798140920,
+        "narHash": "sha256-n5xzml+9GNPxZFHK+xQ8kLgd/ommY86W87V3a9G3jsA=",
         "owner": "hadilq",
         "repo": "nix-effect-pod",
-        "rev": "d751477a6e608ce39dcf3fd8894fbca61a03ec81",
+        "rev": "163aa1c1c441972c002ad81f504b757ef5c96a89",
         "type": "github"
       },
       "original": {
@@ -1741,11 +1741,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798079356,
-        "narHash": "sha256-+Ig2JYi7qnbacmFtck94SAtNboi0JzW3Te8qEjQNW1M=",
+        "lastModified": 1798140827,
+        "narHash": "sha256-S0RAw7rIBVsqHUcCWcqUE7WNfNLXWfhY6LmxuB6qMts=",
         "owner": "hadilq",
         "repo": "secret-broker",
-        "rev": "0ea5dbed57bd7aae70a9516a0a5be2a6bae63ee6",
+        "rev": "bef330a883876d9669154cdddc78dbca30b3e609",
         "type": "github"
       },
       "original": {

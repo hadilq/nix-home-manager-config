@@ -16,10 +16,10 @@ let
   # The directory is `local-projects.<name>-dir`.
   # Names listed in `.local-config.nix` `ai-effect-projects` use `ai-effect`
   # when `kind` is `dev` or `kvm`.
-  # The harness stays on the host. `<name>-grok` is
-  # `podman exec` into `<name>-dev`. The shell inside the container is
-  # `/bin/sh`. secret-broker also has docker, ssh, ssh+podman, and
-  # ssh+docker helpers.
+  # `<name>-grok` file tools see the inside of `<name>-dev`. Shell commands
+  # are `podman exec` into that container, with workdir `/home/dev/src`.
+  # The shell inside the container is `/bin/sh`. secret-broker also has
+  # docker, ssh, ssh+podman, and ssh+docker helpers.
   # `ai-effect-ssh` is a list of containers that are already running on
   # another machine. Each entry's `<name>-grok` shell is
   # `ssh <target> -t <runtime> exec -it <container> <shell>`.
@@ -278,6 +278,8 @@ let
       harness = grokBin;
       commandName = "${name}-grok";
       container = "${name}-dev";
+      directory = "/home/dev/src";
+      sftpServer = containerSftp;
       shell = "/bin/sh";
       user = ''"$(id -u):$(id -g)"'';
       home = "/home/dev";
