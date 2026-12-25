@@ -72,7 +72,7 @@ let
         throw "container-projects: ${name} kind ${kind} needs a non-empty ports list"
       else
         mkDevPortsContainerCommands ports dir name
-    else if kind == "dev" || kind == "kvm" || kind == "x11" then
+    else if kind == "dev" || kind == "kvm" || kind == "x11" || kind == "nvidia" then
       mkDevContainerCommands dir name
     else
       throw "container-projects: ${name} has unknown kind ${kind}";

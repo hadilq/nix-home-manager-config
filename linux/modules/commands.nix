@@ -12,7 +12,7 @@ let
   # that get container commands. This file does not name them.
   # Each entry is a string (plain dev container) or an attribute set
   # `{ name, kind ? "dev", ports ? [ ] }`. `kind` is `dev`, `ports`,
-  # `cache`, `gpu`, `x11`, `kvm`, `crawler`, or `tensorflow`.
+  # `cache`, `gpu`, `nvidia`, `x11`, `kvm`, `crawler`, or `tensorflow`.
   # The directory is `local-projects.<name>-dir`.
   # Names listed in `.local-config.nix` `ai-effect-projects` use `ai-effect`
   # when `kind` is `dev` or `kvm`.
@@ -48,6 +48,11 @@ let
   # cc. The flag list lives in nix-effect-pod; this only invokes it.
   # `podman start` does not reapply these. Recreate with launch-*-container.
   kvmPodmanArgs = "$(${pkgs.runtimeShell} ${inputs.nix-effect-pod}/modules/microvm-podman-args.sh)";
+  # pod.nix bakes a PATH of the Nix profiles only. The NVIDIA CDI spec
+  # mounts nvidia-smi at /usr/bin/nvidia-smi when the run asks for
+  # nvidia.com/gpu. That directory is not on the image PATH, so the
+  # command is missing until this env is set at create time.
+  nvidiaContainerPath = "/usr/bin:/home/dev/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/nix/var/nix/profiles/default/sbin";
   # Images already built only have /bin/sh. pod.nix links echo and sleep
   # for new images. Until that image is rebuilt, an unsandboxed
   # secret-broker test execs /bin/echo, fails to report the missing file,
@@ -207,7 +212,32 @@ let
           lib.strings.concatStrings (lib.map (p: " -p ${builtins.toString p}:${builtins.toString p}") ports)
         } --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
         --device=nvidia.com/gpu=all \
+        --env PATH=${nvidiaContainerPath} \
         --name=${name}-dev dev-gpu-pod:latest
+
+      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+    '')
+
+    (pkgs.writeShellScriptBin "start-${name}-container" ''
+      podman start ${name}-dev
+      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+    '')
+
+    (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      podman stop ${name}-dev || true
+      podman rm ${name}-dev || true
+    '')
+  ];
+
+  # Plain dev-pod plus the host NVIDIA device. Same lifecycle as
+  # mkDevContainerCommands. The CDI hook mounts nvidia-smi into /usr/bin.
+  mkNvidiaDevContainerCommands = dir: name: [
+    (pkgs.writeShellScriptBin "launch-${name}-container" ''
+      podman run -td --volume=${dir}:/home/dev/src \
+        --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
+        --device=nvidia.com/gpu=all \
+        --env PATH=${nvidiaContainerPath} \
+        --name=${name}-dev dev-pod:latest
 
       podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
     '')
@@ -386,6 +416,8 @@ let
           mkDevCacheWithPortsContainerCommands hostPorts dir name
         else if kind == "gpu" then
           mkDevCacheWithPortsAndGpuContainerCommands hostPorts dir name
+        else if kind == "nvidia" then
+          mkNvidiaDevContainerCommands dir name
         else if kind == "x11" then
           mkXDevContainerCommands dir name
         else if kind == "kvm" then

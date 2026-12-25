@@ -150,6 +150,10 @@
         inherit system;
         hostModule = ./linux/darter.nix;
       };
+      homeConfigurations."${localConfig.userName}@mini" = mkHomeConfig {
+        inherit system;
+        hostModule = ./linux/mini.nix;
+      };
       homeConfigurations."${localConfig.userName}@macy" = mkHomeConfig {
         inherit system;
         hostModule = ./linux/macy.nix;
