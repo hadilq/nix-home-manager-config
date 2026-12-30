@@ -54,6 +54,33 @@ in
   # `ai-run --list` shows the profiles; `ai-run` alone gives a sandboxed shell.
   programs.ai-run = {
     enable = true;
+    # Opencode writes its log and sqlite db under the XDG dirs. The profile
+    # in the locked secret-broker only opens ~/.opencode, so startup dies
+    # with EROFS on ~/.local/share/opencode/log/opencode.log. mkForce: that
+    # profile does not use mkDefault for these lists.
+    profiles.opencode = {
+      writable = lib.mkForce [
+        ".opencode"
+        ".config/opencode"
+        ".local/share/opencode"
+        ".local/state/opencode"
+        ".cache/opencode"
+      ];
+      unmask = lib.mkForce [
+        ".opencode"
+        ".config/opencode"
+        ".local/share/opencode"
+        ".local/state/opencode"
+        ".cache/opencode"
+      ];
+    };
+    extraMask = [
+      ".opencode"
+      ".config/opencode"
+      ".local/share/opencode"
+      ".local/state/opencode"
+      ".cache/opencode"
+    ];
     wrap = [
       # Same derivation as in ../nixarchy/modules/apps.nix (same nixpkgs).
       (import pkgs.path {
@@ -65,6 +92,10 @@ in
       {
         package = grok-bot.packages.${pkgs.system}.default;
         profile = "grok-bot";
+      }
+      {
+        package = pkgs.opencode;
+        profile = "opencode";
       }
     ];
   };
@@ -101,7 +132,6 @@ in
     # bumped with `nix flake update nixarchy`); binary is `zen-beta`.
     inputs.nixarchy.packages.${pkgs.stdenv.hostPlatform.system}.zen-browser
     git-lfs-transfer
-    grok-bot.packages.${pkgs.system}.default
     proton-pass
   ];
 }
