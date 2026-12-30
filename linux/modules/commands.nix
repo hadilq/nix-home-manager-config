@@ -16,11 +16,10 @@ let
   # The directory is `local-projects.<name>-dir`.
   # Names listed in `.local-config.nix` `ai-effect-projects` use `ai-effect`
   # when `kind` is `dev` or `kvm`.
-  # `<name>-grok` file tools see the host project at `/home/dev/src`,
-  # which is where the container bind-mounts it. Shell commands are
-  # `podman exec` into that container, with that workdir. The shell
-  # inside the container is `/bin/sh`. The local helper takes no
-  # `directory` or `sftpServer`; those belong to the ssh helpers.
+  # `<name>-grok` file tools see the inside of `<name>-dev`. Shell commands
+  # are `podman exec` into that container, with workdir `/home/dev/src`.
+  # The shell inside the container is `/bin/sh`. `sftpServer` is the
+  # path inside the container that the local helper uses to mount it.
   # secret-broker also has docker, ssh, ssh+podman, and ssh+docker helpers.
   # `ai-effect-ssh` is a list of containers that are already running on
   # another machine. Each entry's `<name>-grok` shell is
@@ -302,10 +301,8 @@ let
 
   # `<name>-grok` only. launch, start, and stop stay on
   # `mkDevContainerCommands`. The container is already running.
-  # `$project` is still the host path when `prepare` runs. The launcher
-  # then uses `container_project` as the workdir and bind-mounts
-  # `project_mount` there, so the jail and `podman exec -w` agree on
-  # `/home/dev/src`.
+  # `directory` is the workdir inside the container. The helper mounts
+  # that container's filesystem with `sftpServer`.
   mkAiEffectCommands = dir: name: [
     (mkAiEffectPodmanCommand {
       package = config.programs.secret-broker.package;
@@ -314,6 +311,8 @@ let
       harness = grokBin;
       commandName = "${name}-grok";
       container = "${name}-dev";
+      directory = "/home/dev/src";
+      sftpServer = containerSftp;
       shell = "/bin/sh";
       user = ''"$(id -u):$(id -g)"'';
       home = "/home/dev";
@@ -321,10 +320,6 @@ let
         "TERM"
         "LANG"
       ];
-      prepare = ''
-        project_mount="$project"
-        container_project=/home/dev/src
-      '';
     })
   ];
 
