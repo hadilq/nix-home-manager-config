@@ -15,18 +15,17 @@ let
   # `cache`, `gpu`, `nvidia`, `x11`, `kvm`, `crawler`, or `tensorflow`.
   # The directory is `local-projects.<name>-dir`.
   # Names listed in `.local-config.nix` `ai-effect-projects` use `ai-effect`
-  # when `kind` is `dev` or `kvm`.
-  # `<name>-grok` file tools see the inside of `<name>-dev`. Shell commands
-  # are `podman exec` into that container, with workdir `/home/dev/src`.
-  # The configured shell is `/bin/sh`. Grok is handed a tool shell named
-  # `bash`, and the command runs as `bash` inside the container.
-  # secret-broker also has
-  # docker, ssh, ssh+podman, and ssh+docker helpers.
-  # `ai-effect-ssh` is a list of containers that are already running on
-  # another machine. Each entry's `<name>-grok` shell is
+  # when `kind` is `dev` or `kvm`. Each of those names, and each
+  # `ai-effect-ssh` entry, gets `<name>-grok` and `<name>-opencode`.
+  # secret-broker builds those commands. This file only says which
+  # container, which directory, and which grok binary.
+  # File tools see the inside of the container. Local shell commands are
+  # `podman exec` into `<name>-dev`, with workdir `/home/dev/src` and
+  # shell `/bin/sh`. `ai-effect-ssh` entries are containers that are
+  # already running on another machine. Their shell is
   # `ssh <target> -t <runtime> exec -it <container> <shell>`.
   # `runtime` is `podman` or `docker` (default podman). `shell` defaults
-  # to zsh. File tools see that container's filesystem.
+  # to zsh.
   container-projects = localConfig.container-projects or [ ];
   ai-effect-projects = localConfig.ai-effect-projects or [ ];
   inAiEffect = name: lib.elem name ai-effect-projects;
@@ -34,15 +33,21 @@ let
   aiEffect = {
     inherit pkgs lib;
   };
-  mkAiEffectPodmanCommand = inputs.secret-broker.lib.mkAiEffectPodmanCommand aiEffect;
-  mkAiEffectSshPodmanCommand = inputs.secret-broker.lib.mkAiEffectSshPodmanCommand aiEffect;
-  mkAiEffectSshDockerCommand = inputs.secret-broker.lib.mkAiEffectSshDockerCommand aiEffect;
+  mkAiEffectHarnessCommands = inputs.secret-broker.lib.mkAiEffectHarnessCommands aiEffect;
+  mkAiEffectSshHarnessCommands = inputs.secret-broker.lib.mkAiEffectSshHarnessCommands aiEffect;
+  # Unfree, so this is not `pkgs.grok-build` from the shared package set.
   grokBin =
     (import pkgs.path {
       inherit (pkgs) system;
       config.allowUnfreePredicate = pkg: lib.getName pkg == "grok-build";
     }).grok-build
     + "/bin/grok";
+  harnessCommand = args: {
+    package = config.programs.secret-broker.package;
+    homeDirectory = localConfig.homeDirectory;
+    grok = grokBin;
+    sftpServer = containerSftp;
+  } // args;
   # nix-effect-pod's sftp-server, passed into the remote helper. The helper
   # does not assume this path.
   containerSftp = "/nix/var/nix/profiles/default/libexec/sftp-server";
@@ -112,18 +117,18 @@ let
   ensurePublishedPorts =
     bind: ports: name:
     ''
-      pid=$(podman inspect --format '{{.State.Pid}}' ${name}-dev)
-      ${lib.concatMapStrings (port: ''
-        if ! ${pkgs.iproute2}/bin/ss -H -ltn sport = :${builtins.toString port} | grep -q .; then
-          if ! ${pkgs.util-linux}/bin/nsenter -t "$pid" -n ${pkgs.coreutils}/bin/true; then
-            echo "cannot enter ${name}-dev network namespace to publish port ${builtins.toString port}" >&2
-            exit 1
-          fi
-          ${pkgs.util-linux}/bin/setsid ${pkgs.socat}/bin/socat TCP-LISTEN:${builtins.toString port},fork,reuseaddr,bind=${bind} EXEC:"${pkgs.util-linux}/bin/nsenter -t $pid -n ${pkgs.socat}/bin/socat STDIO TCP\:127.0.0.1\:${builtins.toString port}" < /dev/null > /tmp/${name}-dev-port-${builtins.toString port}.log 2>&1 &
-          echo $! > /tmp/${name}-dev-port-${builtins.toString port}.pid
+    pid=$(podman inspect --format '{{.State.Pid}}' ${name}-dev)
+    ${lib.concatMapStrings (port: ''
+      if ! ${pkgs.iproute2}/bin/ss -H -ltn sport = :${builtins.toString port} | grep -q .; then
+        if ! ${pkgs.util-linux}/bin/nsenter -t "$pid" -n ${pkgs.coreutils}/bin/true; then
+          echo "cannot enter ${name}-dev network namespace to publish port ${builtins.toString port}" >&2
+          exit 1
         fi
-      '') ports}
-    '';
+        ${pkgs.util-linux}/bin/setsid ${pkgs.socat}/bin/socat TCP-LISTEN:${builtins.toString port},fork,reuseaddr,bind=${bind} EXEC:"${pkgs.util-linux}/bin/nsenter -t $pid -n ${pkgs.socat}/bin/socat STDIO TCP\:127.0.0.1\:${builtins.toString port}" < /dev/null > /tmp/${name}-dev-port-${builtins.toString port}.log 2>&1 &
+        echo $! > /tmp/${name}-dev-port-${builtins.toString port}.pid
+      fi
+    '') ports}
+  '';
   # `podman start` on an already-running container exits non-zero.
   keepAndStart = name: ''
     if ! podman start ${name}-dev; then
@@ -393,20 +398,14 @@ let
     '')
   ];
 
-  # `<name>-grok` only. launch, start, and stop stay on
+  # `<name>-grok` and `<name>-opencode`. launch, start, and stop stay on
   # `mkDevContainerCommands`. The container is already running.
-  # `directory` is the workdir inside the container. The helper mounts
-  # that container's filesystem with `sftpServer`.
-  mkAiEffectCommands = dir: name: [
-    (mkAiEffectPodmanCommand {
-      package = config.programs.secret-broker.package;
+  mkAiEffectCommands = dir: name:
+    mkAiEffectHarnessCommands (harnessCommand {
       inherit name;
       projectDir = dir;
-      harness = grokBin;
-      commandName = "${name}-grok";
       container = "${name}-dev";
       directory = "/home/dev/src";
-      sftpServer = containerSftp;
       shell = "/bin/sh";
       user = ''"$(id -u):$(id -g)"'';
       home = "/home/dev";
@@ -414,13 +413,11 @@ let
         "TERM"
         "LANG"
       ];
-    })
-  ];
+    });
 
-  # The container is already running. `runtime` selects
-  # `mkAiEffectSshPodmanCommand` or `mkAiEffectSshDockerCommand`.
-  # The workdir is `directory` when the container has that path, otherwise
-  # that container's only bind or volume mount.
+  # The container is already running on `target`. `runtime` is podman or
+  # docker. The workdir is `directory` when the container has that path,
+  # otherwise that container's only bind or volume mount.
   mkSshAiEffectCommands =
     {
       name,
@@ -431,30 +428,17 @@ let
       runtime ? "podman",
       sftpServer ? containerSftp,
     }:
-    let
-      sshCommand =
-        if runtime == "podman" then
-          mkAiEffectSshPodmanCommand
-        else if runtime == "docker" then
-          mkAiEffectSshDockerCommand
-        else
-          throw "ai-effect-ssh ${name}: runtime must be podman or docker";
-    in
-    [
-      (sshCommand {
-        package = config.programs.secret-broker.package;
-        inherit
-          name
-          target
-          container
-          directory
-          shell
-          sftpServer
-          ;
-        harness = grokBin;
-        commandName = "${name}-grok";
-      })
-    ];
+    mkAiEffectSshHarnessCommands (harnessCommand {
+      inherit
+        name
+        target
+        container
+        directory
+        shell
+        runtime
+        sftpServer
+        ;
+    });
 
   sshAiEffectCommands = lib.concatLists (map mkSshAiEffectCommands ai-effect-ssh);
 
@@ -485,15 +469,15 @@ let
     else
       ports;
 
-  # `<name>-grok` only for the plain dev container and the KVM variant.
-  # Launch, start, and stop stay on that variant's helper.
+  # `<name>-grok` and `<name>-opencode` only for the plain dev container
+  # and the KVM variant. Launch, start, and stop stay on that variant's helper.
   aiEffectCommands =
     kind: dir: name:
     let
       allowed = kind == "dev" || kind == "kvm";
     in
     if inAiEffect name && !allowed then
-      throw "ai-effect-projects: ${name} uses kind ${kind}; only dev and kvm provide <name>-grok"
+      throw "ai-effect-projects: ${name} uses kind ${kind}; only dev and kvm provide <name>-grok and <name>-opencode"
     else
       lib.optionals (inAiEffect name) (mkAiEffectCommands dir name);
 
