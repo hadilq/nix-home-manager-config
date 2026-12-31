@@ -18,9 +18,10 @@ let
   # when `kind` is `dev` or `kvm`.
   # `<name>-grok` file tools see the inside of `<name>-dev`. Shell commands
   # are `podman exec` into that container, with workdir `/home/dev/src`.
-  # The shell inside the container is `/bin/sh`. `sftpServer` is the
-  # path inside the container that the local helper uses to mount it.
-  # secret-broker also has docker, ssh, ssh+podman, and ssh+docker helpers.
+  # The configured shell is `/bin/sh`. Grok is handed a tool shell named
+  # `bash`, and the command runs as `bash` inside the container.
+  # secret-broker also has
+  # docker, ssh, ssh+podman, and ssh+docker helpers.
   # `ai-effect-ssh` is a list of containers that are already running on
   # another machine. Each entry's `<name>-grok` shell is
   # `ssh <target> -t <runtime> exec -it <container> <shell>`.
@@ -47,13 +48,94 @@ let
   containerSftp = "/nix/var/nix/profiles/default/libexec/sftp-server";
   # Host devices, no Podman host.containers.internal line, and the host's
   # cc. The flag list lives in nix-effect-pod; this only invokes it.
-  # `podman start` does not reapply these. Recreate with launch-*-container.
+  # launch-* records them on the container. start-* keeps that container.
   kvmPodmanArgs = "$(${pkgs.runtimeShell} ${inputs.nix-effect-pod}/modules/microvm-podman-args.sh)";
   # pod.nix bakes a PATH of the Nix profiles only. The NVIDIA CDI spec
   # mounts nvidia-smi at /usr/bin/nvidia-smi when the run asks for
   # nvidia.com/gpu. That directory is not on the image PATH, so the
   # command is missing until this env is set at create time.
   nvidiaContainerPath = "/usr/bin:/home/dev/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/nix/var/nix/profiles/default/sbin";
+  # The container's writable layer is the cache. start-* uses `podman start`
+  # and never removes it. CDI often does not mount the host GPU binaries
+  # again on start, and /etc/cdi leaves glibc out, so copy the host
+  # nvidia-smi and any store paths it needs into the layer. A read-only
+  # bind of glibc makes Nix fail with "chmod .../glibc/lib: Read-only
+  # file system", which is why this is an import and not a mount.
+  # Run this before nix-daemon so the two do not share the store lock.
+  wireHostNvidia = name: ''
+    smi=$(command -v nvidia-smi) || {
+      echo "nvidia-smi is not on PATH; GPU binaries were not wired" >&2
+      exit 1
+    }
+    smi=$(readlink -f "$smi")
+    host_interp=$(grep -a -o '/nix/store/[^[:space:]]*ld-linux[^[:space:]]*' "$smi" | head -1)
+    pid=$(podman inspect --format '{{.State.Pid}}' ${name}-dev)
+    if ! grep -q ' /usr/bin/nvidia-smi ' /proc/"$pid"/mountinfo 2>/dev/null; then
+      guest_interp=$(podman exec ${name}-dev grep -a -o '/nix/store/[^[:space:]]*ld-linux[^[:space:]]*' /usr/bin/nvidia-smi 2>/dev/null | head -1 || true)
+      if [ "$host_interp" != "$guest_interp" ]; then
+        podman exec --user root ${name}-dev rm -f /usr/bin/nvidia-smi
+        podman cp "$smi" ${name}-dev:/usr/bin/nvidia-smi
+        podman exec --user root ${name}-dev chmod 555 /usr/bin/nvidia-smi
+      fi
+    fi
+    missing=""
+    for p in $host_interp $(ldd "$smi" | sed -n 's/.*\(\/nix\/store\/[^[:space:]]*\).*/\1/p'); do
+      rel=''${p#/nix/store/}
+      top=''${rel%%/*}
+      sp=/nix/store/$top
+      case " $missing " in
+        *" $sp "*) continue ;;
+      esac
+      if podman exec ${name}-dev test -e "$sp"; then
+        continue
+      fi
+      missing="$missing $sp"
+    done
+    if [ -n "$missing" ]; then
+      (
+        set -o pipefail
+        nix-store --export $missing | podman exec -i --user root ${name}-dev nix-store --import
+      )
+    fi
+  '';
+  # `podman start` keeps PortBindings from create, and sometimes nothing
+  # listens afterwards. When the host port is closed, forward it into the
+  # container network namespace. The container itself stays as it is.
+  stopPortForwarders = name: ''
+    for pidfile in /tmp/${name}-dev-port-*.pid; do
+      [ -e "$pidfile" ] || continue
+      forwarder=$(cat "$pidfile")
+      kill -- "-$forwarder" 2>/dev/null || kill "$forwarder" 2>/dev/null || true
+      rm -f "$pidfile"
+    done
+  '';
+  ensurePublishedPorts =
+    bind: ports: name:
+    ''
+      pid=$(podman inspect --format '{{.State.Pid}}' ${name}-dev)
+      ${lib.concatMapStrings (port: ''
+        if ! ${pkgs.iproute2}/bin/ss -H -ltn sport = :${builtins.toString port} | grep -q .; then
+          if ! ${pkgs.util-linux}/bin/nsenter -t "$pid" -n ${pkgs.coreutils}/bin/true; then
+            echo "cannot enter ${name}-dev network namespace to publish port ${builtins.toString port}" >&2
+            exit 1
+          fi
+          ${pkgs.util-linux}/bin/setsid ${pkgs.socat}/bin/socat TCP-LISTEN:${builtins.toString port},fork,reuseaddr,bind=${bind} EXEC:"${pkgs.util-linux}/bin/nsenter -t $pid -n ${pkgs.socat}/bin/socat STDIO TCP\:127.0.0.1\:${builtins.toString port}" < /dev/null > /tmp/${name}-dev-port-${builtins.toString port}.log 2>&1 &
+          echo $! > /tmp/${name}-dev-port-${builtins.toString port}.pid
+        fi
+      '') ports}
+    '';
+  # `podman start` on an already-running container exits non-zero.
+  keepAndStart = name: ''
+    if ! podman start ${name}-dev; then
+      running=$(podman inspect --format '{{.State.Running}}' ${name}-dev 2>/dev/null || echo false)
+      if [ "$running" != true ]; then
+        exit 1
+      fi
+    fi
+  '';
+  startNixDaemon = name: ''
+    podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+  '';
   # Images already built only have /bin/sh. pod.nix links echo and sleep
   # for new images. Until that image is rebuilt, an unsandboxed
   # secret-broker test execs /bin/echo, fails to report the missing file,
@@ -140,18 +222,17 @@ let
 
   mkXDevContainerCommands = dir: name: [
     (pkgs.writeShellScriptBin "launch-${name}-container" ''
-
       podman run -td --rm --volume=${dir}:/home/dev/src\
         --volume=/tmp/.X11-unix/:/tmp/.X11-unix/ -e DISPLAY=$DISPLAY \
         --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
         --name=${name}-dev dev-pod:latest
 
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${keepAndStart name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''
@@ -170,15 +251,18 @@ let
         } --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
         --name=${name}-dev dev-pod:latest
 
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${stopPortForwarders name}
+      ${keepAndStart name}
+      ${ensurePublishedPorts "127.0.0.1" ports name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      ${stopPortForwarders name}
       podman stop ${name}-dev || true
       podman rm ${name}-dev || true
     '')
@@ -192,15 +276,18 @@ let
         } --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
         --name=${name}-dev dev-pod:latest
 
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${stopPortForwarders name}
+      ${keepAndStart name}
+      ${ensurePublishedPorts "0.0.0.0" ports name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      ${stopPortForwarders name}
       podman stop ${name}-dev || true
       podman rm ${name}-dev || true
     '')
@@ -216,15 +303,20 @@ let
         --env PATH=${nvidiaContainerPath} \
         --name=${name}-dev dev-gpu-pod:latest
 
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${wireHostNvidia name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${stopPortForwarders name}
+      ${keepAndStart name}
+      ${wireHostNvidia name}
+      ${ensurePublishedPorts "0.0.0.0" ports name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''
+      ${stopPortForwarders name}
       podman stop ${name}-dev || true
       podman rm ${name}-dev || true
     '')
@@ -240,12 +332,14 @@ let
         --env PATH=${nvidiaContainerPath} \
         --name=${name}-dev dev-pod:latest
 
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${wireHostNvidia name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${keepAndStart name}
+      ${wireHostNvidia name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''
@@ -260,12 +354,12 @@ let
         --user $(id -u):$(id -g) --userns keep-id:uid=$(id -u),gid=$(id -g)\
         --name=${name}-dev dev-pod:latest
 
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${keepAndStart name}
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''
@@ -284,13 +378,13 @@ let
         --name=${name}-dev dev-pod:latest
 
       ${ensureProfileBins "${name}-dev"}
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "start-${name}-container" ''
-      podman start ${name}-dev
+      ${keepAndStart name}
       ${ensureProfileBins "${name}-dev"}
-      podman exec -it --user root ${name}-dev nix-daemon < /dev/null > /dev/null 2>&1 &
+      ${startNixDaemon name}
     '')
 
     (pkgs.writeShellScriptBin "stop-${name}-container" ''

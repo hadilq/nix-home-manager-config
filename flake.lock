@@ -1741,11 +1741,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1798603475,
-        "narHash": "sha256-mFx99uOCdIw/kvjjrXQOZjx7VJtU9w/IPgSflfRq6dE=",
+        "lastModified": 1798690351,
+        "narHash": "sha256-9jHR77LW21WamY/q+u9NDRgGbQGElvFJ2WF1Ya3WlBw=",
         "owner": "hadilq",
         "repo": "secret-broker",
-        "rev": "acec0d93fae528553fa42b4d4d76450577acc984",
+        "rev": "3f0a26ecb0f5c74166d9be79f67b3429a3a80d4f",
         "type": "github"
       },
       "original": {
